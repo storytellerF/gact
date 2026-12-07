@@ -184,6 +184,6 @@ tasks.withType<JavaCompile>().configureEach {
 dependencies {
     implementation("androidx.core:core:1.19.1")
     implementation("androidx.core:core-splashscreen:1.2.0")
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("androidx.media:media:1.8.0")
 }
