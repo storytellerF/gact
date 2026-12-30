@@ -1,0 +1,165 @@
+name: Build signed APK
+
+on:
+  workflow_call:
+    secrets:
+      ALIAS:
+        required: false
+      CLIENT_ID:
+        required: false
+      KEY_PASSWORD:
+        required: false
+      SIGNING_KEY:
+        required: false
+      STORE_PASSWORD:
+        required: false
+    outputs:
+      artifact_name:
+        value: ${{ jobs.build.outputs.artifact_name }}
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUST_FONTCONFIG_DLOPEN: "on"
+
+jobs:
+  build:
+    name: Build signed Android package
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select package type
+        id: package
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            {
+              echo "build_type=Release"
+              echo "artifact_name=gact-${RELEASE_TAG}"
+              echo "version_name=${RELEASE_TAG#v}"
+              echo "source_apk=android/gradle/app/build/outputs/apk/release/app-release.apk"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "build_type=Alpha"
+              echo "artifact_name=gact-alpha-${GITHUB_SHA::7}"
+              echo "version_name=0.1.0-alpha.${GITHUB_RUN_NUMBER}"
+              echo "source_apk=android/gradle/app/build/outputs/apk/alpha/app-alpha.apk"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate publishing credentials
+        env:
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          for name in \
+            CLIENT_ID \
+            SIGNING_KEY \
+            ALIAS \
+            STORE_PASSWORD \
+            KEY_PASSWORD
+          do
+            if [[ -z "${!name}" ]]; then
+              echo "Missing required GitHub Actions secret: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          shared-key: android-release-v1
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Set up project Android NDK
+        uses: ./.github/actions/setup-android-ndk
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+
+      - name: Restore signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        shell: bash
+        run: printf '%s' "$SIGNING_KEY" | base64 --decode > "$RUNNER_TEMP/gact.jks"
+
+      - name: Build Rust library
+        env:
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -P 26 \
+            --manifest-path Cargo.toml \
+            -o android/gradle/app/src/main/jniLibs \
+            build --locked --release
+
+      - name: Build signed APK
+        env:
+          GACT_KEYSTORE_FILE: ${{ runner.temp }}/gact.jks
+          GACT_KEYSTORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          GACT_KEY_ALIAS: ${{ secrets.ALIAS }}
+          GACT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GACT_VERSION_CODE: ${{ github.run_number }}
+          GACT_VERSION_NAME: ${{ steps.package.outputs.version_name }}
+        run: ./android/gradle/gradlew --project-dir android/gradle verifyAndroidNdk "assemble${{ steps.package.outputs.build_type }}" --no-daemon --warning-mode all
+
+      - name: Verify and stage APK
+        env:
+          SOURCE_APK: ${{ steps.package.outputs.source_apk }}
+          ARTIFACT_NAME: ${{ steps.package.outputs.artifact_name }}
+        shell: bash
+        run: |
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -1)"
+          if [[ -z "$APKSIGNER" ]]; then
+            echo "Android apksigner was not found" >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$SOURCE_APK"
+          python3 scripts/android-build-checks.py apk "$SOURCE_APK"
+          mkdir -p dist
+          cp "$SOURCE_APK" "dist/${ARTIFACT_NAME}.apk"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: dist/${{ steps.package.outputs.artifact_name }}.apk
+          retention-days: 30

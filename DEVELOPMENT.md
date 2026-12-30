@@ -62,7 +62,7 @@ adb shell am instrument -w -e scenario theme \
 
 主题颜色位于 `src/screens/theme.rs`。Android Activity 在启动、恢复及配置变更时通过宿主事件通道传递当前配置。渲染使用不可变调色板；缓存的 Markdown 在渲染时解析链接和行内代码的颜色，使其随主题更新。Android 日间和夜间资源确保 GPUI 绘制前的启动背景与主题一致。
 
-两个 CI workflow 都使用 `--warning-mode all` 显示各条 Gradle 弃用警告。Java 编译使用 `-Xlint:deprecation`，显示编译器弃用 API 摘要对应的源码位置。这些警告保持可见，包括内置 GPUI Java 辅助代码和第三方构建插件中的警告。
+测试和打包都使用 `--warning-mode all` 显示各条 Gradle 弃用警告。Java 编译使用 `-Xlint:deprecation`，显示编译器弃用 API 摘要对应的源码位置。这些警告保持可见，包括内置 GPUI Java 辅助代码和第三方构建插件中的警告。
 
 在当前依赖下，Gradle 10 reporting 警告源自 Detekt 1.23.8 的 `DetektPlugin.apply` 调用 `ReportingExtension.file(String)`。Java 警告涉及 `dev/gpui/mobile` 辅助代码中的旧相机、生物识别、位置、媒体会话、麦克风和返回导航 API。更新这些依赖或迁移 API 与选择 NDK 是不同的工作。NDK 安装步骤使用 Android CLI。固定版本的 `android-actions/setup-android` 依赖内部仍调用已弃用的 `sdkmanager` 配置 SDK 并接受许可证；其警告保持可见。
 
@@ -80,7 +80,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 Test workflow 在面向 `main` 的 pull request、向 `main` 的 push 和手动触发时运行。Rust 检查与 Android 检查及 debug 构建在不同 runner 上并行执行。两个 job 都必须通过；分支保护应要求 `Rust checks` 和 `Android checks and debug build`，取代原先合并的检查。Android job 先构建 JNI 库，再组装和验证 APK。
 
-Rust 缓存使用不同的 `shared-key`：`host-checks-v1`、`android-debug-v1`，以及用于发布的 `android-release-v1`。Main 上的运行会预热后续 pull request 的验证缓存。Pull request 也会保存供自身后续运行使用的 Rust 缓存。Gradle 保留默认缓存策略：main 写入缓存，pull request 以只读方式恢复。
+Rust 缓存使用不同的 `shared-key`：`host-checks-v1`、`android-debug-v1`，以及用于主分支 Alpha 包的 `android-release-v1`。Main 上的运行会预热后续 pull request 的验证缓存。只有 main 推送写入 Rust 和 Gradle 缓存。PR 只读恢复。为保留 Android 版本码计数，Alpha 和 Release 仍由同一 [Publish 入口](.github/workflows/publish.yml) 调用[签名构建](.github/workflows/build.yml)。发布时从标签重新构建，只读恢复缓存，保留 APK 和签名校验。
 
 ## 列表与输入状态
 
